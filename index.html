@@ -223,83 +223,152 @@
     return { siCarbon, porousCarbon, resin };
   }
 
-  // ---- Render ----
-  function render() {
+  // ---- Format ----
+  function fmt(n) {
+    if (n == null || isNaN(n)) return '—';
+    if (Math.abs(n) >= 1e6) return n.toExponential(4);
+    return n.toFixed(3);
+  }
+
+  // ---- DOM refs (populated after first build) ----
+  let sliderEls = {};
+  let numberEls = {};
+  let resultEls = {};
+
+  // ---- Update results text without rebuilding DOM ----
+  function updateResults() {
+    const r = calc();
+    resultEls.siCarbon.textContent    = fmt(r.siCarbon);
+    resultEls.porousCarbon.textContent = fmt(r.porousCarbon);
+    resultEls.resin.textContent       = fmt(r.resin);
+  }
+
+  // ---- Sync a value change from one input to its paired input + results ----
+  function syncFrom(id, sourceType) {
+    const v = values[id];
+    const param = PARAMS.find(p => p.id === id);
+    // update the other input without triggering its event
+    if (sourceType === 'range') {
+      numberEls[id].value = v;
+    } else {
+      sliderEls[id].value = v;
+    }
+    // keep value in valid range (enforce min/max after parse)
+    const clamped = Math.max(param.min, Math.min(param.max, v));
+    if (clamped !== v) {
+      values[id] = clamped;
+      sliderEls[id].value = clamped;
+      numberEls[id].value = clamped;
+    }
+    saveState();
+    updateResults();
+  }
+
+  // ---- Build DOM once ----
+  function buildUI() {
     const app = document.getElementById('app');
-    const results = calc();
 
     let html = '';
-
     PARAMS.forEach(p => {
-      const v = values[p.id];
       html += `
         <div class="input-group">
           <label><span>${p.label}</span><span class="unit">${p.unit}</span></label>
           <div class="input-row">
             <input type="range" min="${p.min}" max="${p.max}" step="${p.step}"
-                   value="${v}" data-id="${p.id}" data-type="range">
+                   value="${values[p.id]}" data-id="${p.id}">
             <input type="number" min="${p.min}" max="${p.max}" step="${p.step}"
-                   value="${v}" data-id="${p.id}" data-type="number">
+                   value="${values[p.id]}" data-id="${p.id}">
           </div>
         </div>`;
     });
-
-    const fmt = (n) => {
-      if (n == null || isNaN(n)) return '—';
-      if (Math.abs(n) >= 1e6) return n.toExponential(4);
-      return n.toFixed(3);
-    };
 
     html += `
       <div class="results">
         <h2>计算结果</h2>
         <div class="result-item">
           <span class="name">硅碳负极需求</span>
-          <span class="value">${fmt(results.siCarbon)} <span class="small">万吨/年</span></span>
+          <span class="value"><span id="res-siCarbon">—</span> <span class="small">万吨/年</span></span>
         </div>
         <div class="result-item">
           <span class="name">多孔碳需求</span>
-          <span class="value">${fmt(results.porousCarbon)} <span class="small">万吨/年</span></span>
+          <span class="value"><span id="res-porousCarbon">—</span> <span class="small">万吨/年</span></span>
         </div>
         <div class="result-item">
           <span class="name">树脂需求</span>
-          <span class="value">${fmt(results.resin)} <span class="small">万吨/年</span></span>
+          <span class="value"><span id="res-resin">—</span> <span class="small">万吨/年</span></span>
         </div>
       </div>
 
       <div class="actions">
-        <button class="btn-reset" id="btn-reset">恢复默认值</button>
-        <button class="btn-preset" id="btn-preset">预设方案</button>
+        <button id="btn-reset">恢复默认值</button>
+        <button id="btn-preset">预设方案</button>
       </div>`;
 
     app.innerHTML = html;
 
-    // Bind events — sync range ↔ number inputs
-    app.querySelectorAll('input').forEach(inp => {
-      inp.addEventListener('input', e => {
-        const id = e.target.dataset.id;
-        let newVal = parseFloat(e.target.value);
-        if (isNaN(newVal)) return;
-        const param = PARAMS.find(p => p.id === id);
-        newVal = Math.max(param.min, Math.min(param.max, newVal));
-        values[id] = newVal;
-        saveState();
-        render();
+    // Collect DOM refs
+    PARAMS.forEach(p => {
+      const id = p.id;
+      sliderEls[id] = app.querySelector(`input[type="range"][data-id="${id}"]`);
+      numberEls[id] = app.querySelector(`input[type="number"][data-id="${id}"]`);
+
+      // Slider: real-time update
+      sliderEls[id].addEventListener('input', () => {
+        values[id] = parseFloat(sliderEls[id].value);
+        syncFrom(id, 'range');
+      });
+
+      // Number: update on blur/enter only (not per-keystroke)
+      numberEls[id].addEventListener('change', () => {
+        let v = parseFloat(numberEls[id].value);
+        if (isNaN(v)) {
+          // revert to current state value
+          numberEls[id].value = values[id];
+          return;
+        }
+        values[id] = v;
+        syncFrom(id, 'number');
+      });
+
+      // Number: select all on focus for easy re-typing
+      numberEls[id].addEventListener('focus', () => {
+        numberEls[id].select();
       });
     });
 
+    resultEls = {
+      siCarbon:    document.getElementById('res-siCarbon'),
+      porousCarbon: document.getElementById('res-porousCarbon'),
+      resin:       document.getElementById('res-resin'),
+    };
+
+    // Buttons
     document.getElementById('btn-reset').addEventListener('click', () => {
       PARAMS.forEach(p => { values[p.id] = p.default; });
       saveState();
-      render();
+      refreshAllInputs();
     });
 
     document.getElementById('btn-preset').addEventListener('click', () => {
       values = { A: 1500, B: 200, C: 22, D: 90, E: 8, F: 55, G: 45 };
       saveState();
-      render();
+      refreshAllInputs();
     });
+
+    updateResults();
   }
+
+  function refreshAllInputs() {
+    PARAMS.forEach(p => {
+      sliderEls[p.id].value = values[p.id];
+      numberEls[p.id].value = values[p.id];
+    });
+    updateResults();
+  }
+
+  // ---- Init ----
+  loadState();
+  buildUI();
 
   // ---- Init ----
   loadState();
